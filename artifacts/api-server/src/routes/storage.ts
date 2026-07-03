@@ -35,7 +35,9 @@ router.get("/storage/objects/*path", async (req: Request, res: Response) => {
     // executable (e.g. treating a crafted upload as HTML/JS on our origin).
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Length", String(size));
-    res.setHeader("Cache-Control", "public, max-age=3600");
+    // Filenames are content-unique UUIDs and never change, so the browser/CDN
+    // can cache them indefinitely — repeat visits load photos from cache.
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
 
     const stream = objectStorageService.createReadStream(absPath);
     stream.on("error", (err) => {

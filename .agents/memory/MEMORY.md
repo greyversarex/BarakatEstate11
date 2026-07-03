@@ -7,3 +7,4 @@
 - [Duplicate hydrateAuraPage](barakat-aura-hydrate-duplicate.md) — only `window.hydrateAuraPage` (later in file) runs; the earlier same-named function is dead code. `.reveal` hides below-fold sections until scroll.
 - [aura-source.js card escaping](barakat-aura-card-escaping.md) — legacy innerHTML card renderers; escape every p.* field (escapeAttr/escapeJsAttr/safeSlideId) or it's stored-XSS.
 - [Barakat propertyType labels](barakat-propertytype-labels.md) — admin stores Russian labels directly; dev seed stores codes (newbuild/apartment); mapPropertyType() bridges both, add code aliases as needed.
+- [Barakat image uploads](barakat-image-uploads.md) — admin uploads = multipart raw file + server sharp normalization (HEIC ok); sharp is native/external so prod Dockerfile must npm-install it.

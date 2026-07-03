@@ -14,10 +14,13 @@ RUN pnpm --filter @workspace/api-server run build \
 FROM node:24-slim AS api
 WORKDIR /app
 ENV NODE_ENV=production
-# The server bundle (dist/index.mjs) is fully self-contained. Object storage
-# uses the local filesystem (UPLOAD_DIR, default ./data/uploads), which is
-# backed by a persistent volume in docker-compose.yml, so no extra runtime
-# dependencies are required here.
+# The server bundle (dist/index.mjs) is otherwise self-contained, but `sharp`
+# is a native module and is intentionally left out of the esbuild bundle, so it
+# must be installed here. Its prebuilt binary bundles libvips with HEIF support,
+# which is what lets the API decode iPhone HEIC/HEIF uploads — no extra system
+# packages needed. Object storage uses the local filesystem (UPLOAD_DIR,
+# default ./data/uploads), backed by a persistent volume in docker-compose.yml.
+RUN npm install --omit=dev --no-package-lock --no-save sharp@0.35.3
 COPY --from=builder /app/artifacts/api-server/dist ./dist
 EXPOSE 8080
 CMD ["node", "--enable-source-maps", "./dist/index.mjs"]

@@ -2,6 +2,7 @@ import { createReadStream, existsSync } from "fs";
 import { mkdir, writeFile, stat } from "fs/promises";
 import { randomUUID } from "crypto";
 import path from "path";
+import sharp from "sharp";
 
 export class ObjectNotFoundError extends Error {
   constructor() {
@@ -16,6 +17,14 @@ export class UnsupportedImageError extends Error {
     super(message);
     this.name = "UnsupportedImageError";
     Object.setPrototypeOf(this, UnsupportedImageError.prototype);
+  }
+}
+
+export class ImageTooLargeError extends Error {
+  constructor(message = "Image has too many pixels") {
+    super(message);
+    this.name = "ImageTooLargeError";
+    Object.setPrototypeOf(this, ImageTooLargeError.prototype);
   }
 }
 
@@ -34,57 +43,78 @@ const EXT_TO_CONTENT_TYPE: Record<string, string> = {
   ".avif": "image/avif",
 };
 
-interface ImageFormat {
-  ext: string;
-  contentType: string;
-}
+/**
+ * Longest edge (px) for stored images. Anything larger is scaled down so we
+ * never persist multi-megapixel phone originals — this keeps files small and
+ * pages fast without a visible quality loss for property photos.
+ */
+const MAX_IMAGE_DIMENSION = 1920;
+
+/** JPEG quality used for the normalized output. */
+const JPEG_QUALITY = 82;
 
 /**
- * Detect the real image format from the buffer's magic bytes, ignoring any
- * client-supplied MIME type (which can be spoofed). Returns null for anything
- * that is not a supported raster image — including SVG, HTML, or scripts
- * disguised with an image extension.
+ * Hard cap on the decoded pixel count. A small (on-the-wire) file can decode
+ * into an enormous bitmap ("decompression bomb"); on a 1 GB VPS that can OOM
+ * the process. 40 MP comfortably covers phone and DSLR photos while keeping the
+ * raw decode buffer bounded (~160 MB at 4 bytes/px).
  */
-function detectImageFormat(buffer: Buffer): ImageFormat | null {
-  if (
-    buffer.length >= 3 &&
-    buffer[0] === 0xff &&
-    buffer[1] === 0xd8 &&
-    buffer[2] === 0xff
-  ) {
-    return { ext: ".jpg", contentType: "image/jpeg" };
+const MAX_INPUT_PIXELS = 40_000_000;
+
+/**
+ * Normalize an arbitrary uploaded image into a web-optimized JPEG.
+ *
+ * sharp (libvips) decodes anything we realistically receive — JPEG, PNG, WebP,
+ * GIF, AVIF, TIFF, BMP and iPhone HEIC/HEIF — so users can upload "any photo".
+ * We then:
+ *   - honor the EXIF orientation flag (so portrait phone shots aren't sideways)
+ *     and drop all other metadata (privacy + smaller files),
+ *   - downscale to MAX_IMAGE_DIMENSION on the longest edge,
+ *   - re-encode as a progressive mozjpeg JPEG.
+ *
+ * SVG is rejected on purpose: it can embed <script>, and serving it from our
+ * own origin would be a stored-XSS vector. Everything else becomes a flat
+ * raster JPEG, which cannot carry active content.
+ *
+ * Throws UnsupportedImageError when the bytes are not a decodable raster image.
+ */
+async function normalizeImage(buffer: Buffer): Promise<Buffer> {
+  // Read the header only (cheap, does not decode pixels) so we can reject
+  // unsupported or oversized images with a clear, specific error message.
+  try {
+    const metadata = await sharp(buffer).metadata();
+    if (!metadata.format || metadata.format === "svg") {
+      throw new UnsupportedImageError();
+    }
+    const pixels = (metadata.width ?? 0) * (metadata.height ?? 0);
+    if (pixels > MAX_INPUT_PIXELS) {
+      throw new ImageTooLargeError();
+    }
+  } catch (err) {
+    if (err instanceof UnsupportedImageError) throw err;
+    if (err instanceof ImageTooLargeError) throw err;
+    throw new UnsupportedImageError();
   }
-  if (
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47 &&
-    buffer[4] === 0x0d &&
-    buffer[5] === 0x0a &&
-    buffer[6] === 0x1a &&
-    buffer[7] === 0x0a
-  ) {
-    return { ext: ".png", contentType: "image/png" };
+
+  try {
+    // limitInputPixels is a backstop for a lying/crafted header: it bounds the
+    // full decode regardless of what the header claimed above.
+    return await sharp(buffer, {
+      failOn: "error",
+      limitInputPixels: MAX_INPUT_PIXELS,
+    })
+      .rotate()
+      .resize({
+        width: MAX_IMAGE_DIMENSION,
+        height: MAX_IMAGE_DIMENSION,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .jpeg({ quality: JPEG_QUALITY, progressive: true, mozjpeg: true })
+      .toBuffer();
+  } catch {
+    throw new UnsupportedImageError();
   }
-  if (buffer.length >= 6 && /^GIF8[79]a$/.test(buffer.toString("ascii", 0, 6))) {
-    return { ext: ".gif", contentType: "image/gif" };
-  }
-  if (
-    buffer.length >= 12 &&
-    buffer.toString("ascii", 0, 4) === "RIFF" &&
-    buffer.toString("ascii", 8, 12) === "WEBP"
-  ) {
-    return { ext: ".webp", contentType: "image/webp" };
-  }
-  if (
-    buffer.length >= 12 &&
-    buffer.toString("ascii", 4, 8) === "ftyp" &&
-    ["avif", "avis"].includes(buffer.toString("ascii", 8, 12))
-  ) {
-    return { ext: ".avif", contentType: "image/avif" };
-  }
-  return null;
 }
 
 /**
@@ -108,19 +138,17 @@ export interface StoredObject {
 
 export class ObjectStorageService {
   /**
-   * Persist an image buffer to disk and return its public object path
-   * (e.g. "/objects/<uuid>.jpg"). The extension is derived from the buffer's
-   * real magic bytes; non-image content is rejected with UnsupportedImageError.
+   * Persist an uploaded image to disk and return its public object path
+   * (e.g. "/objects/<uuid>.jpg"). The bytes are decoded, orientation-corrected,
+   * downscaled and re-encoded as an optimized JPEG regardless of the input
+   * format; non-image content is rejected with UnsupportedImageError.
    */
   async saveObject(buffer: Buffer): Promise<string> {
-    const format = detectImageFormat(buffer);
-    if (!format) {
-      throw new UnsupportedImageError();
-    }
+    const optimized = await normalizeImage(buffer);
     const dir = getUploadDir();
     await mkdir(dir, { recursive: true });
-    const filename = `${randomUUID()}${format.ext}`;
-    await writeFile(path.join(dir, filename), buffer);
+    const filename = `${randomUUID()}.jpg`;
+    await writeFile(path.join(dir, filename), optimized);
     return `/objects/${filename}`;
   }
 

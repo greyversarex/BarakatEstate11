@@ -267,69 +267,16 @@ function toStatus(value: FormDataEntryValue | null): PublishStatus {
   return value === "published" ? "published" : "draft";
 }
 
-async function readFileAsDataUrl(file: File): Promise<string> {
-  try {
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error("FileReader error"));
-      reader.readAsDataURL(file);
-    });
-  } catch {
-    try {
-      const buffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
-      let binary = "";
-      const chunk = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunk) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-      }
-      const mime = file.type || "application/octet-stream";
-      return `data:${mime};base64,${btoa(binary)}`;
-    } catch {
-      throw new Error("Не удалось прочитать файл. Попробуйте выбрать фото ещё раз.");
-    }
-  }
-}
-
-async function compressImage(file: File, maxSize = 1600, quality = 0.82): Promise<string> {
-  if (!file.type.startsWith("image/")) {
-    return readFileAsDataUrl(file);
-  }
-  try {
-    const objectUrl = URL.createObjectURL(file);
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => resolve(image);
-      image.onerror = () => reject(new Error("Не удалось загрузить изображение"));
-      image.src = objectUrl;
-    });
-    let { width, height } = img;
-    if (width > maxSize || height > maxSize) {
-      const scale = Math.min(maxSize / width, maxSize / height);
-      width = Math.round(width * scale);
-      height = Math.round(height * scale);
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("no canvas context");
-    ctx.drawImage(img, 0, 0, width, height);
-    URL.revokeObjectURL(objectUrl);
-    return canvas.toDataURL("image/jpeg", quality);
-  } catch {
-    return readFileAsDataUrl(file);
-  }
-}
-
 async function uploadFile(file: File): Promise<string> {
   try {
-    const image = await compressImage(file);
+    // Send the raw bytes as multipart/form-data. The browser streams the file
+    // directly, so there is no FileReader/base64 step that can fail on large
+    // files or HEIC photos — the server decodes, rotates and optimizes it.
+    const body = new FormData();
+    body.append("file", file, file.name || "photo");
     const res = await authFetch(`${ADMIN_API}/upload`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image }),
+      body,
     });
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
