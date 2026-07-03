@@ -98,8 +98,20 @@ ALTER TABLE listings ADD COLUMN IF NOT EXISTS construction_stage text NOT NULL D
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS renovation text NOT NULL DEFAULT '';
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS document_type text NOT NULL DEFAULT '';
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS landmark text NOT NULL DEFAULT '';
-ALTER TABLE listings ADD COLUMN IF NOT EXISTS latitude real NOT NULL DEFAULT 38.5598;
-ALTER TABLE listings ADD COLUMN IF NOT EXISTS longitude real NOT NULL DEFAULT 68.787;
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS latitude real NOT NULL DEFAULT 0;
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS longitude real NOT NULL DEFAULT 0;
+-- Geolocation is now opt-in (checkbox in admin). (0,0) = "no location on map".
+-- Reset the default for tables created before this change.
+ALTER TABLE listings ALTER COLUMN latitude SET DEFAULT 0;
+ALTER TABLE listings ALTER COLUMN longitude SET DEFAULT 0;
+-- Clear the pile-up: every listing that still carries the old center-of-Dushanbe
+-- default (38.5598, 68.787) was never really geolocated — unset it so it stops
+-- clustering on one map point. Real, admin-set coordinates are left untouched.
+-- NB: latitude/longitude are `real` (single precision), so an exact `= 38.5598`
+-- against the double literal never matches. Cast the literal to `real` so we
+-- match ONLY the exact old sentinel value (not nearby real coordinates).
+UPDATE listings SET latitude = 0, longitude = 0
+  WHERE latitude = 38.5598::real AND longitude = 68.787::real;
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS map_x real NOT NULL DEFAULT 0;
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS map_y real NOT NULL DEFAULT 0;
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS main_image text NOT NULL DEFAULT '';

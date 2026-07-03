@@ -211,8 +211,8 @@ const emptyForms: FormState = {
     yearBuilt: new Date().getFullYear(),
     description: "",
     features: "",
-    latitude: 38.5598,
-    longitude: 68.787,
+    latitude: 0,
+    longitude: 0,
     mainImage: "",
     gallery: "",
     isFeatured: false,
@@ -1221,8 +1221,8 @@ function buildPayload(tab: Tab, data: FormData) {
     renovation: String(data.get("renovation") || ""),
     documentType: String(data.get("documentType") || ""),
     landmark: String(data.get("landmark") || ""),
-    latitude: toNumber(data.get("latitude")),
-    longitude: toNumber(data.get("longitude")),
+    latitude: data.get("hasLocation") === "on" ? toNumber(data.get("latitude")) : 0,
+    longitude: data.get("hasLocation") === "on" ? toNumber(data.get("longitude")) : 0,
     mapX: toNumber(data.get("mapX")),
     mapY: toNumber(data.get("mapY")),
     mainImage: String(data.get("mainImage") || ""),
@@ -1482,6 +1482,49 @@ function FileUpload({ name, title, multiple = false, colSpan = "full" }: { name:
   );
 }
 
+// A listing has a real location only when both coordinates are present, in range
+// and not the (0,0) sentinel we use for "no location on the map".
+function hasValidCoords(lat?: number | null, lng?: number | null): boolean {
+  return (
+    typeof lat === "number" &&
+    typeof lng === "number" &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lng) <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+// Geolocation is opt-in: the checkbox is OFF by default so new listings don't
+// all land on the same map point. Coordinate inputs appear only when enabled.
+function LocationSection({ latitude, longitude }: { latitude?: number; longitude?: number }) {
+  const [enabled, setEnabled] = useState(hasValidCoords(latitude, longitude));
+  return (
+    <div className="col-span-full flex flex-col gap-4">
+      <label className="flex items-start gap-3 cursor-pointer group bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
+        <input
+          type="checkbox"
+          name="hasLocation"
+          checked={enabled}
+          onChange={(e) => setEnabled(e.target.checked)}
+          className="w-5 h-5 mt-0.5 rounded border-slate-300 text-yellow-500 focus:ring-yellow-500 cursor-pointer shrink-0"
+        />
+        <span className="flex flex-col">
+          <span className="text-sm font-bold text-slate-800 group-hover:text-yellow-600 transition">Показать объект на карте</span>
+          <span className="text-xs text-slate-500">Включите, чтобы указать точные координаты. По умолчанию объект на карте не отображается.</span>
+        </span>
+      </label>
+      {enabled && (
+        <div className="grid grid-cols-2 gap-6 bg-slate-50 p-4 rounded-xl border border-slate-100">
+          <Field name="latitude" title="Latitude (Широта)" type="number" value={latitude || undefined} />
+          <Field name="longitude" title="Longitude (Долгота)" type="number" value={longitude || undefined} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function renderForm(tab: Tab, form: FormState, loading: boolean, currentUser: AuthUser | null, onFieldSave?: (fieldName: string, newVal: string) => Promise<void>) {
   const values = form[tab];
 
@@ -1636,10 +1679,7 @@ function renderForm(tab: Tab, form: FormState, loading: boolean, currentUser: Au
         <Select name="district" title="Район" value={item.district || ""} options={[["Центр", "Центр"], ["Исмоили Сомони", "Исмоили Сомони"], ["Сино", "Сино"], ["Фирдавси", "Фирдавси"], ["Шохмансур", "Шохмансур"]]} />
         <Field name="address" title="Адрес" value={item.address} />
         <Field name="landmark" title="Ориентир" value={item.landmark || ""} />
-        <div className="col-span-full grid grid-cols-2 gap-6 bg-slate-50 p-4 rounded-xl border border-slate-100">
-          <Field name="latitude" title="Latitude (Широта)" type="number" value={item.latitude} />
-          <Field name="longitude" title="Longitude (Долгота)" type="number" value={item.longitude} />
-        </div>
+        <LocationSection latitude={item.latitude} longitude={item.longitude} />
       </FormSection>
 
       <FormSection title="Медиа и Описание">
