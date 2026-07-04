@@ -4,6 +4,17 @@ import { randomUUID } from "crypto";
 import path from "path";
 import sharp from "sharp";
 
+// Bound sharp's memory footprint for the 1 GB production VPS. By default libvips
+// keeps decoded images in an in-memory cache and runs one worker thread per CPU
+// core, so a single listing save that processes several photos in a row (and
+// iPhone HEIC/HEVC frames are far heavier to decode than JPEG) can spike peak
+// RAM past the box's limit. The kernel then OOM-kills the API container, the
+// request's connection is reset, and the browser surfaces it as "Failed to
+// fetch". Disabling the cache and pinning concurrency to 1 trades a little
+// throughput for a hard, predictable memory ceiling.
+sharp.cache(false);
+sharp.concurrency(1);
+
 export class ObjectNotFoundError extends Error {
   constructor() {
     super("Object not found");
