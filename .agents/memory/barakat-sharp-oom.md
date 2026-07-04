@@ -1,27 +1,39 @@
 ---
-name: Barakat sharp OOM on 1GB VPS
-description: Why iPhone listing saves intermittently failed with "Failed to fetch" and the memory ceiling fix
+name: Barakat "Failed to fetch" on listing save (iPhone)
+description: Real root cause of intermittent upload failures — client-side mobile upload aborts, NOT server OOM
 ---
 
-# Sharp OOM on the 1 GB production VPS
+# "Failed to fetch" when saving a listing from iPhone
 
-Intermittent "Failed to fetch" when saving a listing (especially from iPhone) is a
-network-level failure = the API container died mid-request, NOT an HTTP error.
+Intermittent "Failed to fetch" on listing save is a **client-side network abort**,
+NOT a server crash. Production logs proved it: api container 26h uptime with zero
+restarts, monotonic request ids (no restart), no kernel OOM, swap already enabled
+(2 GB), and NO 4xx/5xx — every `POST /api/admin/upload` returned 200, every save
+201. But one upload took 24.8 s, and Caddy logged many `aborting with incomplete
+response / http2: stream closed` warnings on image requests, all from iPhone Safari.
 
-**Root cause:** sharp/libvips defaults to an in-memory cache + one worker thread
-per CPU core. On the 1 GB Timeweb VPS (db + api + caddy co-located), decoding heavy
-iPhone HEIC/HEVC photos — often several gallery photos processed sequentially in one
-save — spiked peak RAM past the box limit. Kernel OOM-killed `api` (compose
-`restart: unless-stopped`), connection reset → browser shows "Failed to fetch".
+**Root cause:** the admin (on a phone) uploaded the *raw* multi-MB HEIC original.
+Over a flaky mobile link the upload is slow; when the connection hiccups mid-upload
+the request dies and the browser surfaces "Failed to fetch". Intermittent because it
+depends on signal + photo size.
 
-**Fix:** at module load in `objectStorage.ts`, `sharp.cache(false)` +
-`sharp.concurrency(1)` → hard, predictable memory ceiling. Trades a little
-throughput for stability. Correct posture for any memory-constrained host.
+**Fix (client-side, barakat-admin):** before uploading, downscale the photo in the
+browser via `<img>` + `<canvas>` to ≤1920px, re-encode JPEG q0.82 (skip files
+≤600KB; fall back to the untouched original on any decode failure, e.g. HEIC on a
+desktop browser); paint a white canvas base first so transparent PNG/WebP don't
+flatten to black; plus one automatic retry of the upload fetch on a transient
+network error. Server still normalizes whatever it receives, so this is a pure
+speed/resilience win. `<img>` decode applies EXIF orientation natively (Safari
+decodes HEIC too), so portrait shots stay upright.
 
-**Why:** JPEG decode is cheap; HEIC/HEVC decode is memory-heavy, which is why the
-failures were iPhone-specific and intermittent (only heavy/multi-photo saves).
+**Also done (harmless hardening, not the cause):** `sharp.cache(false)` +
+`sharp.concurrency(1)` in api objectStorage.ts to cap memory on the 1 GB VPS.
 
-**How to apply / confirm:** OOM signature in prod logs = container exit code 137,
-api restart count climbing, kernel `Killed process`/`Out of memory` (dmesg).
-Extra resilience on 1 GB boxes: ensure swap is enabled (no redeploy needed).
-Do NOT restore sharp defaults or raise concurrency on this deployment.
+**Why:** the failure never reached the server as an error — it's the upload never
+completing. Shrinking the payload from megabytes to a few hundred KB collapses the
+window for a mobile abort.
+
+**How to apply / debug next time:** don't assume OOM. Pull prod docker logs; check
+api uptime/restart count + kernel OOM + swap FIRST. If the api is healthy and the
+only signals are slow uploads + client-cancelled streams, it's the client/network,
+so fix upload size on the client — not the server.

@@ -267,17 +267,93 @@ function toStatus(value: FormDataEntryValue | null): PublishStatus {
   return value === "published" ? "published" : "draft";
 }
 
+// Longest edge (px) we downscale to in the browser before uploading. Matches the
+// server's own normalization target so we lose nothing by shrinking client-side.
+const MAX_UPLOAD_DIMENSION = 1920;
+const UPLOAD_JPEG_QUALITY = 0.82;
+// Photos at or below this size already upload fast enough that in-browser
+// recompression is not worth the CPU or the small quality hit.
+const SKIP_COMPRESS_BYTES = 600 * 1024;
+
+/**
+ * Shrink a photo in the browser before uploading it.
+ *
+ * The admin is almost always on a phone, and iPhone HEIC photos are 3-10 MB. On
+ * a mobile connection uploading the raw original takes many seconds, and if the
+ * link hiccups mid-upload the request aborts — the browser surfaces that as
+ * "Failed to fetch". Downscaling to <=1920px and re-encoding as JPEG turns a
+ * multi-megabyte upload into a few hundred KB, so uploads finish quickly and the
+ * window for a network failure shrinks dramatically. The server still normalizes
+ * whatever it receives, so this is purely a speed/resilience win.
+ *
+ * Decoding goes through an <img> element, which applies EXIF orientation natively
+ * (so portrait shots stay upright) and, on iPhone Safari, decodes HEIC directly.
+ * On any failure (e.g. HEIC opened in a desktop browser that can't decode it) we
+ * fall back to the untouched original — the server can still handle it.
+ */
+async function downscaleImageForUpload(file: File): Promise<File> {
+  const looksLikeImage =
+    file.type.startsWith("image/") || /\.(hei[cf]|jpe?g|png|webp)$/i.test(file.name);
+  if (!looksLikeImage || file.size <= SKIP_COMPRESS_BYTES) {
+    return file;
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("image decode failed"));
+      el.src = url;
+    });
+    const width = img.naturalWidth;
+    const height = img.naturalHeight;
+    if (!width || !height) return file;
+    const scale = Math.min(1, MAX_UPLOAD_DIMENSION / Math.max(width, height));
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    // JPEG has no alpha channel, so paint an opaque white base first — otherwise
+    // transparent PNG/WebP areas would flatten to black.
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", UPLOAD_JPEG_QUALITY),
+    );
+    if (!blob || blob.size >= file.size) return file;
+    const baseName = (file.name || "photo").replace(/\.[^./\\]+$/, "");
+    return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+  } catch {
+    return file;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 async function uploadFile(file: File): Promise<string> {
   try {
+    // Shrink the photo in the browser first so the upload is small and fast; this
+    // is the main defense against mobile "Failed to fetch" mid-upload aborts.
+    const prepared = await downscaleImageForUpload(file);
     // Send the raw bytes as multipart/form-data. The browser streams the file
     // directly, so there is no FileReader/base64 step that can fail on large
     // files or HEIC photos — the server decodes, rotates and optimizes it.
     const body = new FormData();
-    body.append("file", file, file.name || "photo");
-    const res = await authFetch(`${ADMIN_API}/upload`, {
-      method: "POST",
-      body,
-    });
+    body.append("file", prepared, prepared.name || "photo");
+    // One retry on a transient network failure (fetch throws a TypeError when the
+    // connection drops), which is the exact shape of the intermittent mobile
+    // "Failed to fetch" the client hit.
+    let res: Response;
+    try {
+      res = await authFetch(`${ADMIN_API}/upload`, { method: "POST", body });
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      res = await authFetch(`${ADMIN_API}/upload`, { method: "POST", body });
+    }
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
       throw new Error(errorData.error || `Ошибка сервера: ${res.status}`);
