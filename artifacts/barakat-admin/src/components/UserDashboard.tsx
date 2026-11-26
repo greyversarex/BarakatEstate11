@@ -219,7 +219,9 @@ const emptyForms: FormState = {
     isNew: false,
     isUrgent: false,
     isHero: false,
-    status: "published",
+    // Новое объявление по умолчанию — черновик: на сайт попадает, только когда
+    // менеджер сам выбрал «Опубликовано» или нажал «Опубликовать» в списке.
+    status: "draft",
     documentType: "",
   },
   profile: {
@@ -265,6 +267,15 @@ function toNumber(value: FormDataEntryValue | null) {
 
 function toStatus(value: FormDataEntryValue | null): PublishStatus {
   return value === "published" ? "published" : "draft";
+}
+
+// Enter в однострочном поле (название, цена, адрес…) или кнопка «Готово» на клавиатуре
+// телефона раньше сразу сохраняли и публиковали объявление недозаполненным.
+// Теперь форма сохраняется только кнопкой «Сохранить»; в многострочных полях Enter — перенос строки.
+function blockEnterSubmit(e: React.KeyboardEvent<HTMLFormElement>) {
+  if (e.key !== "Enter") return;
+  const el = e.target;
+  if (el instanceof HTMLInputElement && el.type !== "submit" && el.type !== "button") e.preventDefault();
 }
 
 // Longest edge (px) we downscale to in the browser before uploading. Matches the
@@ -537,7 +548,7 @@ export default function UserDashboard() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(""), 2600);
+    const timer = window.setTimeout(() => setToast(""), toast.length > 40 ? 6000 : 2600);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -715,7 +726,13 @@ export default function UserDashboard() {
         await loadData(activeTab);
         startCreate();
       }
-      
+
+      if (activeTab === "listings") {
+        setToast((payload as { status?: string }).status === "published"
+          ? "Сохранено и опубликовано на сайте"
+          : "Сохранено как черновик — на сайте не видно, пока не нажмёте «Опубликовать»");
+        return;
+      }
       setToast("Сохранено");
     } catch (err) {
       console.error(err);
@@ -848,7 +865,7 @@ export default function UserDashboard() {
                 </div>
               )}
 
-              <form key={`${activeTab}-${editingId || "new"}-${formKeyCounter}`} onSubmit={submitForm}>
+              <form key={`${activeTab}-${editingId || "new"}-${formKeyCounter}`} onSubmit={submitForm} onKeyDown={blockEnterSubmit}>
                 {renderForm(activeTab, form, loading, currentUser, async (fieldName, newVal) => {
                   const updatedSettings = { ...form.settings, [fieldName]: newVal };
 
