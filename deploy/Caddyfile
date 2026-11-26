@@ -1,27 +1,75 @@
 {
-        email {$ACME_EMAIL}
+	email {$ACME_EMAIL}
 }
 
 {$SITE_ADDRESS} {
-        encode gzip zstd
+	encode gzip zstd
 
-        # API server (keeps the /api prefix)
-        handle /api/* {
-                reverse_proxy api:8080
-        }
+	# Один адрес сайта для поисковиков: www → без www.
+	# SITE_ADDRESS остаётся "barakat-estate.tj www.barakat-estate.tj",
+	# чтобы у www был сертификат и работал этот редирект.
+	@www host www.barakat-estate.tj
+	redir @www https://barakat-estate.tj{uri} permanent
 
-        # Admin panel served under /barakat-admin/
-        redir /barakat-admin /barakat-admin/
-        handle /barakat-admin/* {
-                root * /srv
-                try_files {path} /barakat-admin/index.html
-                file_server
-        }
+	# API server (keeps the /api prefix)
+	handle /api/* {
+		reverse_proxy api:8080
+	}
 
-        # Main public site served at the domain root
-        handle {
-                root * /srv/barakat
-                try_files {path} /index.html
-                file_server
-        }
+	# Admin panel served under /barakat-admin/
+	redir /barakat-admin /barakat-admin/
+	handle /barakat-admin/* {
+		root * /srv
+		try_files {path} /barakat-admin/index.html
+		file_server
+	}
+
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond `User-agent: *
+Allow: /
+Disallow: /barakat-admin/
+Disallow: /favorites
+
+Sitemap: https://barakat-estate.tj/sitemap.xml
+` 200
+	}
+
+	# Карта сайта собирается API из опубликованных объявлений
+	handle /sitemap.xml {
+		rewrite * /api/seo/sitemap.xml
+		reverse_proxy api:8080
+	}
+
+	# Main public site served at the domain root
+	handle {
+		root * /srv/barakat
+
+		# настоящие файлы (скрипты, картинки, иконки) — как есть
+		@file {
+			file
+			not path /
+		}
+		handle @file {
+			file_server
+		}
+
+		# страницы сайта — через API: свой заголовок, описание и 404 для каждой
+		handle {
+			rewrite * /api/seo/page
+			reverse_proxy api:8080 {
+				header_up X-Seo-Uri {http.request.orig_uri}
+			}
+		}
+	}
+
+	# Если API недоступно — отдаём обычную страницу сайта, как раньше
+	handle_errors {
+		@proxyfail expression `{err.status_code} in [502, 503, 504]`
+		handle @proxyfail {
+			root * /srv/barakat
+			rewrite * /index.html
+			file_server
+		}
+	}
 }

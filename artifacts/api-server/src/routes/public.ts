@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { listingsTable, reviewsTable, adminUsersTable, siteSettingsTable, blogPostsTable } from "@workspace/db";
 import { eq, desc, sql, or } from "drizzle-orm";
+import { slimListing } from "./avatars";
 
 const router = Router();
 
@@ -22,7 +23,7 @@ router.get("/listings", async (req: Request, res: Response) => {
       const q = search.toLowerCase();
       results = results.filter(l => l.title.toLowerCase().includes(q) || l.description.toLowerCase().includes(q) || l.address.toLowerCase().includes(q));
     }
-    res.json(results);
+    res.json(results.map(slimListing));
   } catch (err) {
     req.log.error({ err }, "Failed to list published listings");
     res.status(500).json({ error: "Internal server error" });
@@ -33,7 +34,7 @@ router.get("/listings/:id", async (req: Request, res: Response) => {
   try {
     const rows = await db.select().from(listingsTable).where(eq(listingsTable.id, req.params.id)).limit(1);
     if (!rows[0] || rows[0].status !== "published") { res.status(404).json({ error: "Not found" }); return; }
-    res.json(rows[0]);
+    res.json(slimListing(rows[0]));
   } catch (err) {
     req.log.error({ err, id: req.params.id }, "Failed to fetch listing");
     res.status(500).json({ error: "Internal server error" });

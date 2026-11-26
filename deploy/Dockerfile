@@ -22,6 +22,8 @@ ENV NODE_ENV=production
 # default ./data/uploads), backed by a persistent volume in docker-compose.yml.
 RUN npm install --omit=dev --no-package-lock --no-save sharp@0.35.3
 COPY --from=builder /app/artifacts/api-server/dist ./dist
+# index.html сайта — шаблон для SEO-страниц (/api/seo/page)
+COPY --from=builder /app/artifacts/barakat/dist/public/index.html ./web/index.html
 EXPOSE 8080
 CMD ["node", "--enable-source-maps", "./dist/index.mjs"]
 
