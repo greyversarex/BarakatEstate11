@@ -35,6 +35,23 @@ Sitemap: https://barakat-estate.tj/sitemap.xml
 ` 200
 	}
 
+	# Подтверждение прав на сайт в Google Search Console и Яндекс.Вебмастере — НЕ удалять,
+	# иначе сервисы перестанут считать сайт подтверждённым.
+	handle /google4dd20421e12ca866.html {
+		header Content-Type "text/html; charset=utf-8"
+		respond "google-site-verification: google4dd20421e12ca866.html" 200
+	}
+	handle /yandex_9651dbf3d2401fad.html {
+		header Content-Type "text/html; charset=utf-8"
+		respond `<html>
+    <head>
+        <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+    </head>
+    <body>Verification: 9651dbf3d2401fad</body>
+</html>
+` 200
+	}
+
 	# Карта сайта собирается API из опубликованных объявлений
 	handle /sitemap.xml {
 		rewrite * /api/seo/sitemap.xml
